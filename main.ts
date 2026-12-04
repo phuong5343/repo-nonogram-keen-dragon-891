@@ -17,10 +17,9 @@ const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const PROBE_ROUNDS = 6; // max full probing sweeps per puzzle
 const PROBE_TRIALS_SMALL = 6000; // max probe propagations, small puzzles
 const PROBE_TRIALS_LARGE = 250; // max probe propagations, large puzzles
-const DFS_NODES_SMALL = 3000; // cell-DFS fallback node budget, small puzzles
-const DFS_NODES_LARGE = 2000; // cell-DFS fallback node budget, large puzzles
 const DFS_LINE_NODES_SMALL = 8000; // line-branch node budget, small puzzles
-const DFS_LINE_NODES_LARGE = 1500; // line-branch node budget, large puzzles
+const DFS_LINE_NODES_MID = 1500; // line-branch node budget, mid-size puzzles
+const DFS_LINE_NODES_BIG = 700; // line-branch node budget, big puzzles (60+ a side)
 
 // Solve one line exactly with prefix/suffix dynamic programming.
 // known[i] in {0,1,2}; clue = block lengths ([] means the whole line empty).
@@ -223,48 +222,6 @@ function probe(S, grid, budget) {
   return true;
 }
 
-// Depth-first search on the most constrained line, propagating after every
-// guess. Filled is tried first (planted density is above one half). The node
-// budget is a plain counter, so the search is identical on every run.
-// seedR/seedC name the single cell the caller just set, so propagation only
-// re-solves that cell's row and column first (the grid is propagated
-// everywhere else already); the first call passes -1 for a full sweep.
-function dfs(S, grid, budget, seedR, seedC) {
-  if (budget.nodes <= 0) return null;
-  budget.nodes--;
-  const seeds = seedR < 0 ? null : { rows: [seedR], cols: [seedC] };
-  if (!propagate(S, grid, seeds)) return null;
-  const { W, H } = S;
-  let bestR = -1;
-  let bestC = -1;
-  let bestUnk = Infinity;
-  for (let r = 0; r < H; r++) {
-    let unk = 0;
-    let first = -1;
-    for (let c = 0; c < W; c++) {
-      if (grid[r * W + c] === UNKNOWN) { unk++; if (first < 0) first = c; }
-    }
-    if (unk > 0 && unk < bestUnk) { bestUnk = unk; bestR = r; bestC = first; }
-  }
-  for (let c = 0; c < W; c++) {
-    let unk = 0;
-    let first = -1;
-    for (let r = 0; r < H; r++) {
-      if (grid[r * W + c] === UNKNOWN) { unk++; if (first < 0) first = r; }
-    }
-    if (unk > 0 && unk < bestUnk) { bestUnk = unk; bestR = first; bestC = c; }
-  }
-  if (bestR < 0) return grid;
-  for (const v of [FILLED, EMPTY]) {
-    const next = grid.slice();
-    next[bestR * W + bestC] = v;
-    const res = dfs(S, next, budget, bestR, bestC);
-    if (res) return res;
-    if (budget.nodes <= 0) return null;
-  }
-  return null;
-}
-
 // Fixed-seed PRNG (mulberry32) for shuffling placement order. The seed is a
 // constant, so two runs take the same decisions; the order only varies
 // between search nodes because the generator's state advances.
@@ -277,15 +234,6 @@ function makeRng(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-function shuffle(arr, rng) {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    const t = arr[i];
-    arr[i] = arr[j];
-    arr[j] = t;
-  }
 }
 
 // Enumerate the placements of a line's clue consistent with its known cells,
@@ -451,7 +399,12 @@ function solvePuzzle(W, H, rows, cols) {
   const probeBudget = { n: cells <= 1600 ? PROBE_TRIALS_SMALL : PROBE_TRIALS_LARGE };
   probe(S, grid, probeBudget);
   if (countUnknown(grid) > 0) {
-    const lineNodes = { nodes: cells <= 1600 ? DFS_LINE_NODES_SMALL : DFS_LINE_NODES_LARGE };
+    // Big puzzles (60+ a side) burn the most time per search node and have
+    // not solved within any budget tried, so they get a small budget and
+    // the time goes to the mid-size puzzles that do solve.
+    const lineBudget = cells <= 1600 ? DFS_LINE_NODES_SMALL
+      : cells <= 2200 ? DFS_LINE_NODES_MID : DFS_LINE_NODES_BIG;
+    const lineNodes = { nodes: lineBudget };
     const solved = dfsLine(S, grid, lineNodes, null);
     if (solved) return solved;
   }
